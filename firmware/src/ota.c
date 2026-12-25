@@ -29,7 +29,11 @@
  *   ota_commit(parm)           write RAM record + reset (never returns on hardware)
  *   ota_flash_id()             ESTAMPIE: the flash's JEDEC ID read at boot, 0 = not read
  */
+#if BOARD_SMK37
+#define OTA_AREA 0x000BB000u                     /* SMK-37: staged loader in VM below BTIF 0xC0000 */
+#else
 #define OTA_AREA 0x000E0000u                     /* staged loader, 5 x 4 KiB */
+#endif
 #define OTA_AREA_LEN 0x5000u
 #define OTA_RES (OTA_AREA + OTA_AREA_LEN - 0x100u)  /* 0xE4F00 = 4K boundary - 256: SPL scan */
 #define OTA_FRAME_MAX 640u                       /* 512-B response = 605 wire bytes */

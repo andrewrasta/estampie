@@ -161,7 +161,15 @@ static void fm1_main(void)
     felucca_dbg.prev_frames = felucca_dbg.ui_frames;
     felucca_dbg.prev_rst = fm1_boot.p3_rst;
     fm1_input_init();
+#if !BOARD_SMK37
     fm1_adc_init();
+#else
+    if (flash_ok) {
+        static uint8_t trim[0x22Cu] __attribute__((aligned(4)));
+        if (!st_read(SMK_TRIM_FLASH, trim, sizeof trim))
+            smk_trim_load(trim);
+    }
+#endif
     kt_init();                                /* ESTAMPIE: KEY TOUCH's defaults, before the settings bring its own */
     panel_init();
     felucca_init();
@@ -191,10 +199,20 @@ static void fm1_main(void)
     fm1_guard_lock_top();
     fm1_irq_enable_all();
     fm1_delay_ms(30);
+#if BOARD_SMK37
+    {
+        uint32_t both = (1u << panel.btn[B_OCTDN]) | (1u << panel.btn[B_OCTUP]);
+        if ((fm1_in.buttons & both) == both) {
+            panel_setup();
+            settings_save();
+        }
+    }
+#else
     if ((fm1_in.buttons & 3u) == 3u) {
         panel_setup();                        /* OCT- + OCT+ held at power-on */
         settings_save();
     }
+#endif
     autosave_boot(boot_clean);                /* (1.2) the last session's music, under the splash */
     for (ms = 0; ms < 400u; ms += 10u) {      /* the splash; the pot followed (MIDI IN plays under it) */
         fm1_delay_ms(10);
@@ -223,6 +241,12 @@ static void fm1_main(void)
             ui_message("2ND CORE MISREAD: OFF");     /* (ui.msg: 23 characters at most) */
         }
 #endif
+#if BOARD_SMK37
+        (void)m;
+        kt_live = 0;
+        if (fm1_in.batt > 0)
+            song.batt_raw = song.batt_raw ? song.batt_raw + (fm1_in.batt - song.batt_raw) / 32 : fm1_in.batt;
+#else
         {   /* ESTAMPIE: KEY TOUCH on, the scan tick measures the keys and has the converter (hal/fm1_input.h fm1_an) */
             uint32_t want = kt_mode ? FM1_ADC_CFG_FAST : 0u;
             if (fm1_an.cfg != want)
@@ -245,6 +269,7 @@ static void fm1_main(void)
             if (b > 0)
                 song.batt_raw = song.batt_raw ? song.batt_raw + (b - song.batt_raw) / 32 : b;
         }
+#endif
         master_poll();
         {   /* OCT- + OCT+ held 5 s: enter UBOOT with RAM intact (debug / update); a countdown
              * shows from 2 s over the whole screen (the menu and the dialogs too: ui_draw), letting

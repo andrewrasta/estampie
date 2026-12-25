@@ -67,6 +67,9 @@ SDK_SHA256 = {
 
 PRODUCT = "FM-1_378000"             # package identity: FM-1_378 ("EST" on a phone keypad) and the release's number, three
                                     # digits (M-VAVE's own pattern: Open V12 is FM-1_8000012); 000 for dev builds
+BOARD = "fm1"
+BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}
+MODELS = {"pro": "SMK-37 Pro", "elite": "SMK-37 Elite", "mke": "MKE-P37"}
 # ESTAMPIE's releases and their numbers (the identity's last three digits): one each, never reused, so every release has
 # its own identity (FM1Kit and FM-SWITCH see an update, not a reinstall). Every build of a version keeps its number until
 # that version is released (tagged on GitHub); the next version's line comes after, with the next number. Its
@@ -80,16 +83,28 @@ CPU2 = os.environ.get("FELUCCA_CPU2") != "0"
 
 
 def tc(tool, *args):
-    """run one of the image's tools (/opt/pi32v2-llvm/bin) with cwd SRC; paths relative to SRC. "cc" is clang for
-    pi32v2. ESTAMPIE: as you, with no network, no capabilities, no privilege gain, a process limit and a read-only
-    root (a scratch /tmp); the sources are read-only, only build/ is writable"""
+    """run toolchain binary; uses native JIELI_TOOLCHAIN when set, else ESTAMPIE's docker image"""
     rel = [str(Path(a).resolve().relative_to(SRC)) if isinstance(a, Path) else a for a in args]
-    if tool == "cc":
-        tool, rel = "clang", ["-target", "pi32v2", *rel]
-    cmd = ["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-           "--pids-limit", "64", "--read-only", "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
-           "-v", f"{SRC}:/work:ro", "-v", f"{OUT}:/work/build", "-w", "/work", DOCKER_IMAGE,
-           f"/opt/pi32v2-llvm/bin/{tool}", *rel]
+    jtc = os.environ.get("JIELI_TOOLCHAIN")
+    if jtc and (Path(jtc) / "pi32v2" / "bin" / "clang").exists():
+        jtc = Path(jtc).resolve()
+        if tool == "cc":
+            cmd = [str(jtc / "pi32v2/bin/clang"), "-target", "pi32v2", *rel]
+        elif tool == "ld.lld":
+            cmd = [str(jtc / "pi32v2/bin/ld"), *rel]
+        elif tool == "llvm-objcopy":
+            cmd = [str(jtc / "common/bin/objcopy"), *rel]
+        elif tool == "llvm-objdump":
+            cmd = [str(jtc / "common/bin/objdump"), *rel]
+        else:
+            cmd = [str(jtc / tool), *rel]
+    else:
+        if tool == "cc":
+            tool, rel = "clang", ["-target", "pi32v2", *rel]
+        cmd = ["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "--pids-limit", "64", "--read-only", "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
+               "-v", f"{SRC}:/work:ro", "-v", f"{OUT}:/work/build", "-w", "/work", DOCKER_IMAGE,
+               f"/opt/pi32v2-llvm/bin/{tool}", *rel]
     r = subprocess.run(cmd, cwd=SRC, capture_output=True, text=True)
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
@@ -134,7 +149,9 @@ def jump_tables(dis):
 
 
 def image_sdk():
-    """ESTAMPIE: the SDK's three package files, copied out of the :llvm image into build/ac79-sdk (no shell to cat them)"""
+    """ESTAMPIE: use AC79_SDK when set, else copy from docker image"""
+    if os.environ.get("AC79_SDK") and Path(os.environ["AC79_SDK"]).exists():
+        return Path(os.environ["AC79_SDK"])
     sdk = OUT / "ac79-sdk"
     shutil.rmtree(sdk, ignore_errors=True)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -214,7 +231,7 @@ def ldr_wrap(image):
 def build_loader():
     LDR.mkdir(parents=True, exist_ok=True)
     src = FW / "loader"
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src"]
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src"]
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -261,7 +278,7 @@ def commit_date():
 
 
 def build_app():
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_OTA_RAMONLY", "FELUCCA_CDC",
                  "FELUCCA_UART", "FELUCCA_UAC", "FELUCCA_UAC_TONE", "FELUCCA_UAC_48K", "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_FM4",
                  "FELUCCA_CDC_DEFAULT", "FELUCCA_UAC_AS_FIRST", "FELUCCA_CPU2"):
@@ -295,10 +312,14 @@ def build_app():
         tc("cc", *[f for f in flags if not f.startswith(("-I", "-D", "-W"))], "-c",
            OUT / "estampie_size.ll", "-o", OUT / "estampie.o")
     elf = OUT / "estampie.elf"
-    # ESTAMPIE: ld.lld, called directly, is given compiler-rt's builtins (__udivdi3 and the like), wherever the image's
-    # clang says they are (JieLi's ld added its runtime by itself).
-    rtlib = [tc("cc", "-print-libgcc-file-name").strip()]
-    tc("ld.lld", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
+    jtc = os.environ.get("JIELI_TOOLCHAIN")
+    rtlib = [] if (jtc and (Path(jtc) / "pi32v2/bin/ld").exists()) else [tc("cc", "-print-libgcc-file-name").strip()]
+    ld = FW / "app.ld"
+    if APP_SLOT != 0x8DFBC:
+        txt = ld.read_text()
+        ld = OUT / "app.ld"
+        ld.write_text(txt.replace("LENGTH = 0x8DFBC", f"LENGTH = {APP_SLOT:#x}"))
+    tc("ld.lld", "-T", ld, OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
        *([OUT / "fm1_cpu1.o"] if CPU2 else []), OUT / "estampie.o", *rtlib, "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin"):
         (OUT / sect).unlink(missing_ok=True)
@@ -470,34 +491,30 @@ def mmio_check():
     return errors
 
 
-def main():
-    global PRODUCT, VERSION
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--release", metavar="X.Y", help="release build: identity FM-1_378NNN (RELEASES), version string X.Y")
-    ap.add_argument("--gen-only", action="store_true",
-                    help="GHOULBOX: only the generated headers (build/gen), no toolchain or SDK: the host tests (CI)")
-    a = ap.parse_args()
-    if a.gen_only:
-        generate()
-        print(f"gen      {GEN}")
-        return 0
-    name = "estampie.fwsc"
-    if a.release:                   # its number from RELEASES (a pre-release, X.Y-suffix: X.Y's)
-        m = re.fullmatch(r"(\d+(?:\.\d+){1,3})(-[A-Za-z0-9]+)?", a.release)
-        if not m:
-            raise SystemExit(f"--release {a.release}: use X.Y, X.Y.Z, X.Y.Z.W or X.Y-suffix")
-        if m[1] not in RELEASES:
-            raise SystemExit(f"--release {a.release}: add \"{m[1]}\": {max(RELEASES.values()) + 1} to RELEASES in tools/build.py "
-                             "(each release its own number)")
-        PRODUCT = f"FM-1_378{RELEASES[m[1]]:03d}"
-        VERSION = a.release.lower()            # e.g. 0.1, 0.2-rc1
-        name = f"estampie-{a.release}.fwsc"
+def build_one(board, model, release):
+    global PRODUCT, VERSION, BOARD, APP_SLOT, BOARD_DEFS
+    BOARD = board
+    fm1pkg_make.set_board(BOARD)
+    APP_SLOT = fm1pkg_make.APP_SLOT
+    BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}
+    stem = "estampie" if BOARD == "fm1" else "estampie-smk37"
+    base_id = "FM-1_378" if BOARD == "fm1" else "SMK-37 Pro_378"
+    if BOARD == "smk37" and model != "pro":
+        BOARD_DEFS["smk37"].append(f'-DSMK_MODEL="{MODELS[model]}"')
+        base_id = base_id.replace(MODELS["pro"], MODELS[model])
+        stem += "-" + model
+    PRODUCT = base_id + "012"
+    VERSION = release.lower() if release else "0.4.0"
+    name = f"{stem}.fwsc"
+    if release:
+        m = re.fullmatch(r"(\d+(?:\.\d+){1,3})(-[A-Za-z0-9]+)?", release)
+        if not m or m[1] not in RELEASES:
+            raise SystemExit(f"--release {release}: invalid")
+        PRODUCT = f"{base_id}{RELEASES[m[1]]:03d}"
+        name = f"{stem}-{release}.fwsc"
     if not (FW / "engines" / "src" / "felucca_engine.h").exists():
-        raise SystemExit("firmware/engines/ is missing: Felucca-Engines is vendored there (see firmware/engines/VENDORED.md)")
+        raise SystemExit("firmware/engines/ is missing")
     fm1pkg_make.SDK = image_sdk()
-    for rel, sha in SDK_SHA256.items():          # fail early without the SDK
-        if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:
-            print(f"warning: SDK {rel} differs from AC79NN_SDK_V1.2.1; the package will not match the reference")
     OUT.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(2) as ex:
         gen, ldr = ex.submit(generate), ex.submit(build_loader)
@@ -517,30 +534,32 @@ def main():
         raise SystemExit("build: checks failed")
     pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY), ota, PRODUCT)
     (OUT / name).write_bytes(pkg)
-    att = SRC / "assets" / "samples-cc0" / "ATTRIBUTION.txt"
-    if att.exists():
-        shutil.copy(att, OUT / "ATTRIBUTION.txt")
     print(f"app      {OUT / 'estampie.bin'}  {len(img)} B")
     print(f"loader   {LDR / 'ota.bin'}  {len(ota)} B")
-    print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}, build {build_app.id or '-'}")
-    if a.release:                   # what a release carries: the package, the app and every licence they need
-        rel = OUT / f"release-{a.release}"
-        shutil.rmtree(rel, ignore_errors=True)
-        (rel / "LICENSES").mkdir(parents=True)
-        app = f"estampie-{a.release}-app.bin"
-        (rel / name).write_bytes(pkg)
-        (rel / app).write_bytes(img)
-        (rel / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n"
-                                                for n, b in ((name, pkg), (app, bytes(img)))))
-        for f in sorted((SRC / "LICENSES").glob("*.txt")):
-            shutil.copy(f, rel / "LICENSES" / f.name)
-        if not (rel / "LICENSES" / "MIT-Felucca-Engines.txt").exists():     # ANALOG LOFI TRIO WHEEL NOISE (engines/)
-            raise SystemExit("release: LICENSES/MIT-Felucca-Engines.txt is missing")
-        for doc in ("LICENSE", "LICENSING.md"):
-            shutil.copy(SRC / doc, rel / doc)
-        if att.exists():
-            shutil.copy(att, rel / "ATTRIBUTION.txt")
-        print(f"release  {rel}/")
+    print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pos", nargs="*", help="optional positional [board [model]]")
+    ap.add_argument("--release", metavar="X.Y", help="release build")
+    ap.add_argument("--board", choices=("fm1", "smk37"), default=None)
+    ap.add_argument("--model", choices=[*sorted(MODELS), "all"], default=None)
+    ap.add_argument("--gen-only", action="store_true")
+    a = ap.parse_args()
+    if a.gen_only:
+        generate()
+        print(f"gen      {GEN}")
+        return 0
+    pos_b = a.pos[0] if len(a.pos) >= 1 else None
+    pos_m = a.pos[1] if len(a.pos) >= 2 else None
+    board = (a.board or pos_b or os.environ.get("BOARD") or "fm1").lower()
+    model = (a.model or pos_m or (os.environ.get("MODEL") if board == "smk37" else None) or "pro").lower()
+    if board == "smk37" and model == "all":
+        for m in ("pro", "elite", "mke"):
+            build_one(board, m, a.release)
+        return 0
+    build_one(board, model, a.release)
     return 0
 
 

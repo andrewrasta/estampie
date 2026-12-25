@@ -63,6 +63,15 @@ static uint32_t st_crc32(const void *p, uint32_t n) { return ~st_crc32_add(0xFFF
 
 static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy A (0) / B (1) */
 {
+#if BOARD_SMK37
+    uint32_t c = copy & 1u;
+    if (obj == OBJ_SETTINGS) return 0xAD000u + c * ST_SECTOR;
+    if (obj == OBJ_FM6BANK || obj == OBJ_UPFM6) return 0xA9000u + c * ST_SECTOR;
+    if (obj == OBJ_AUTOSAVE) return 0xAB000u + c * ST_SECTOR;
+    if (obj >= OBJ_UPRESET0 && obj < OBJ_UPRESET0 + 2u)
+        return 0xA5000u + (obj - OBJ_UPRESET0) * 2u * ST_SECTOR + c * ST_SECTOR;
+    return 0x9D000u + (obj - OBJ_PROJECT0) * 2u * ST_SECTOR + c * ST_SECTOR;
+#else
     if (obj == OBJ_SETTINGS)
         return 0xFC000u + copy * ST_SECTOR;
     if (obj == OBJ_FM6BANK || obj == OBJ_UPFM6)          /* (the same pair: see the flash map) */
@@ -72,6 +81,7 @@ static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy 
     if (obj >= OBJ_UPRESET0)
         return 0xDC000u + (obj - OBJ_UPRESET0) * 2u * ST_SECTOR + copy * ST_SECTOR;
     return 0x97000u + (obj - OBJ_PROJECT0) * 2u * ST_SECTOR + copy * ST_SECTOR;
+#endif
 }
 
 static uint8_t st_buf[ST_PAYLOAD_MAX] __attribute__((aligned(4), section(".pool")));   /* (main loop only) */

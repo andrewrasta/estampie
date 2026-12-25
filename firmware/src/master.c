@@ -7,16 +7,37 @@
 static int32_t master_knob = 512 * 16;
 static void master_poll(void)
 {
+#if BOARD_SMK37
+    static int32_t smk_vol = 2048;
+    int32_t dv = fm1_enc_take(SMK_ENC_MASTER);
+    if (dv) {
+        smk_vol = clamp(smk_vol + dv * 128, 0, 4096);
+        song.master_q12 = (uint32_t)smk_vol;
+    }
+    if (fm1_in.fader[3] >= 0) {
+        static int32_t last_f3 = -1;
+        int32_t f3 = fm1_in.fader[3];
+        if (last_f3 >= 0 && (f3 - last_f3 > 12 || last_f3 - f3 > 12)) {
+            smk_vol = clamp(f3 * 4, 0, 4096);
+            song.master_q12 = (uint32_t)smk_vol;
+            last_f3 = f3;
+        } else if (last_f3 < 0) last_f3 = f3;
+    }
+#else
     /* (ESTAMPIE: with KEY TOUCH the scan tick owns the converter and samples the pot itself: hal/fm1_input.h fm1_an) */
     int32_t a = fm1_an.cfg ? (fm1_an.master ? (int32_t)fm1_an.master : -1) : fm1_adc_read(FM1_ADC_MASTER);
     if (a >= 0) {
         master_knob += (a * 16 - master_knob) / 8;
         song.master_q12 = master_of_pot((uint32_t)(master_knob / 16));
     }
+#endif
 }
 /* power-on (main.c), before audio_init: the knob as it stands, no glide */
 static void master_boot(void)
 {
+#if BOARD_SMK37
+    song.master_q12 = 2048;
+#else
     uint32_t i;
     (void)fm1_adc_read(FM1_ADC_MASTER);                 /* (the first conversion after the pin setup: dropped) */
     for (i = 0; i < 3u; i++) {
@@ -27,4 +48,5 @@ static void master_boot(void)
             return;
         }
     }                                                   /* (no reading: felucca_init's level, the loop glides on) */
+#endif
 }

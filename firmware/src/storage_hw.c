@@ -9,9 +9,11 @@ static uint8_t flash_ok;                 /* JEDEC id matched at boot (persist_bo
  * with interrupts off; on another flash part no serial. */
 static void usb_serial_read(void)
 {
+#if !BOARD_SMK37
     uint8_t uid[8];
     if (flash_ok && !FL_FAR(fl_uid_ram)(uid))
         usb_serial_set(uid);
+#endif
 }
 static int st_read(uint32_t off, void *dst, uint32_t n)   /* 256-byte IRQ-off windows: audio keeps up */
 {
@@ -42,7 +44,9 @@ static int st_erase(uint32_t off)
         return -8;
     f = irq_save();
     audio_silence();
+#if !BOARD_SMK37
     fm1__led_lines(0);                          /* (#236) the erase stops the LED scan for ~17 ms (the IRQs are off and its code */
+#endif
     rc = FL_FAR(fl_erase4k_ram)(off, &took);    /* is in the flash): one column would stay lit at full duty and the rest dark, a */
     irq_restore(f);                             /* flash of the whole panel. Dark rows: the panel just drops out; the tick lights */
     return rc;                                  /* the rows again at its next pass */

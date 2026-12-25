@@ -5,6 +5,12 @@
 /* ----------------------------------------------------------- LEDs --- */
 /* The LED picture is built off-line and copied one byte per column: clearing
  * and relighting would let the 10 kHz scan catch the dark gap and flicker. */
+#if BOARD_SMK37
+#define LED_PLAY_GREEN 0u
+static void led_pos_init(void) {}
+static void led_put(uint8_t *nl, uint32_t id, int on) { (void)nl; if (id < 18u) fm1_led_key(id, on); }
+static void led_clear(uint8_t *nl, uint32_t id) { (void)nl; if (id < 18u) fm1_led_key(id, 0); }
+#else
 static uint8_t led_pos[41];                        /* (col << 3) | row bit, 0xFF = none */
 
 static void led_pos_init(void)
@@ -34,6 +40,7 @@ static void led_clear(uint8_t *nl, uint32_t id)
     if (q != 0xFF)
         nl[q >> 3] &= (uint8_t)~(1u << (q & 7u));
 }
+#endif
 
 static const uint8_t FAM_BTN[FAM_COUNT] = {B_HOME, B_ENV, B_LFO, B_FX, B_SCL, B_EDIT, B_GLO, B_SAVE,
                                            B_ARP, B_SEQ, B_HOME};   /* MIXER: HOME's (1.2); REC is transport */
@@ -1606,7 +1613,11 @@ static int crank_select(void)
         if (!told && !crank_track(TSEL))
             ui_message("SELECT IS THE CRANK");
         told = 1;
+#if BOARD_SMK37
+        crank_clicks((uint32_t)(s < 0 ? -s : s), 12u);
+#else
         crank_clicks((uint32_t)(s < 0 ? -s : s), fm1_in.enc_dfr[panel.enc[EN_SELECT]]);
+#endif
     }
     return 1;
 }
@@ -2078,7 +2089,9 @@ static void touch_setup(void)
 {
     uint32_t ph, t0, k, shown = ~0u, cancel = 0;
     uint32_t up = 1u << panel.btn[B_OCTUP], dn = 1u << panel.btn[B_OCTDN];
+#if !BOARD_SMK37
     fm1_an_set(FM1_ADC_CFG_FAST);                       /* (the main loop puts it back as KEY TOUCH says) */
+#endif
     fm1_led_anim_stop();                                /* (the keys' lights are the screen's now) */
     while (fm1_in.buttons)                              /* (OCT+ that chose this: let go first) */
         fm1_wdt_feed();

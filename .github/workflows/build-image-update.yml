@@ -9,8 +9,6 @@
 name: build image update
 
 on:
-  schedule:
-    - cron: "47 5 * * *"
   workflow_dispatch:
 
 permissions: {}
